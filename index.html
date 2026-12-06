@@ -1613,7 +1613,14 @@ url:e,reason:"blocked_domain_not_allowlisted"},b.parentOrigin);throw new DOMExce
         } else {
           state.localParticipants.push(normalized);
         }
-        saveParticipantsLocally();
+         saveParticipantsLocally();
+  }
+
+  if (!silent) {
+    rebuildMergedParticipants();
+    render();
+  }
+}
     function commitQuizResultToPlot({ name, percentages, idealCity, idealCityNote }) {
   const pinId = state.currentUserId || generateId();
   const newParticipant = {
@@ -1664,7 +1671,50 @@ url:e,reason:"blocked_domain_not_allowlisted"},b.parentOrigin);throw new DOMExce
         render();
       }
     }
+function commitQuizResultToPlot({ name, percentages, idealCity, idealCityNote }) {
+  const pinId = state.currentUserId || generateId();
+  const newParticipant = {
+    id: pinId,
+    roomCode: sanitizeRoomCode(state.roomCode || DEFAULT_ROOM_CODE),
+    name: (name || state.userName || 'Urbanist').trim().slice(0, 22),
+    percentages: {
+      housing: Number(percentages.housing) || 0,
+      transport: Number(percentages.transport) || 0,
+      climate: Number(percentages.climate) || 0,
+      community: Number(percentages.community) || 0
+    },
+    idealCity: (idealCity || state.idealCity || '').trim().slice(0, 32),
+    idealCityNote: (idealCityNote || state.idealCityNote || '').trim().slice(0, 64),
+    color: pickNextColor(state.participants),
+    updatedAt: Date.now(),
+    isDemo: false
+  };
 
+  state.currentUserId = newParticipant.id;
+  state.selectedPinId = newParticipant.id;
+
+  const existingIdx = state.localParticipants.findIndex((p) => p.id === newParticipant.id);
+  if (existingIdx >= 0) {
+    state.localParticipants[existingIdx] = newParticipant;
+  } else {
+    state.localParticipants.push(newParticipant);
+  }
+
+  saveParticipantsLocally();
+  rebuildMergedParticipants();
+
+  if (roomBroadcastChannel) {
+    roomBroadcastChannel.postMessage({
+      type: 'room_sync',
+      roomCode: state.roomCode,
+      participants: [newParticipant]
+    });
+  }
+  publishPinToFirebaseRoom(state.roomCode, newParticipant);
+
+  state.view = 'result';
+  render();
+}
     /**
      * ============================================================================
      * INITIALIZATION, SYNC TOKEN ENCODING (UC1:...) & SAFE STORAGE
@@ -1823,18 +1873,7 @@ url:e,reason:"blocked_domain_not_allowlisted"},b.parentOrigin);throw new DOMExce
       if (headerEl) headerEl.textContent = `ROOM: ${state.roomCode}`;
     }
 
-    function switchRoomCode(newCodeInput) {
-      const cleaned = sanitizeRoomCode(newCodeInput);
-      if (!cleaned) return;
-      state.roomCode = cleaned;
-      saveActiveRoomCode();
-      subscribeFirebaseRoom(state.roomCode);
-      rebuildMergedParticipants();
-      render();
-      showToast(`Joined Room ${state.roomCode} — all plotted pins updated!`);
-    }
-
-   function rebuildMergedParticipants() {
+function rebuildMergedParticipants() {
   const byId = new Map();
 
   const considerPerson = (person) => {
