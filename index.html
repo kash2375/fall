@@ -1447,6 +1447,15 @@ url:e,reason:"blocked_domain_not_allowlisted"},b.parentOrigin);throw new DOMExce
       const cleaned = (raw || '').toUpperCase().replace(/[^A-Z0-9 -]/g, '').replace(/\s+/g, ' ').trim().slice(0, 20);
       return cleaned || DEFAULT_ROOM_CODE;
     }
+          function sanitizeRoomCode(raw) {
+  const cleaned = (raw || '').toUpperCase().replace(/[^A-Z0-9 -]/g, '').replace(/\s+/g, ' ').trim().slice(0, 20);
+  return cleaned || DEFAULT_ROOM_CODE;
+}
+
+function normalizeRoomKey(raw) {
+  return sanitizeRoomCode(raw || DEFAULT_ROOM_CODE)
+    .replace(/[^A-Z0-9]/g, ''); // e.g., "msup 2028" or "MSUP-2028" -> "MSUP2028"
+}
 
     let state = {
       view: 'welcome', // 'welcome' | 'quiz' | 'result'
@@ -1622,7 +1631,50 @@ url:e,reason:"blocked_domain_not_allowlisted"},b.parentOrigin);throw new DOMExce
           state.localParticipants.push(normalized);
         }
         saveParticipantsLocally();
-      }
+    function commitQuizResultToPlot({ name, percentages, idealCity, idealCityNote }) {
+  const pinId = state.currentUserId || generateId();
+  const newParticipant = {
+    id: pinId,
+    roomCode: sanitizeRoomCode(state.roomCode || DEFAULT_ROOM_CODE),
+    name: (name || state.userName || 'Urbanist').trim().slice(0, 22),
+    percentages: {
+      housing: Number(percentages.housing) || 0,
+      transport: Number(percentages.transport) || 0,
+      climate: Number(percentages.climate) || 0,
+      community: Number(percentages.community) || 0
+    },
+    idealCity: (idealCity || state.idealCity || '').trim().slice(0, 32),
+    idealCityNote: (idealCityNote || state.idealCityNote || '').trim().slice(0, 64),
+    color: pickNextColor(state.participants),
+    updatedAt: Date.now(),
+    isDemo: false
+  };
+
+  state.currentUserId = newParticipant.id;
+  state.selectedPinId = newParticipant.id;
+
+  const existingIdx = state.localParticipants.findIndex((p) => p.id === newParticipant.id);
+  if (existingIdx >= 0) {
+    state.localParticipants[existingIdx] = newParticipant;
+  } else {
+    state.localParticipants.push(newParticipant);
+  }
+
+  saveParticipantsLocally();
+  rebuildMergedParticipants();
+
+  if (roomBroadcastChannel) {
+    roomBroadcastChannel.postMessage({
+      type: 'room_sync',
+      roomCode: state.roomCode,
+      participants: [newParticipant]
+    });
+  }
+  publishPinToFirebaseRoom(state.roomCode, newParticipant);
+
+  state.view = 'result';
+  render();
+}  }
 
       if (!silent) {
         rebuildMergedParticipants();
@@ -1799,26 +1851,47 @@ url:e,reason:"blocked_domain_not_allowlisted"},b.parentOrigin);throw new DOMExce
       showToast(`Joined Room ${state.roomCode} — all plotted pins updated!`);
     }
 
-    function rebuildMergedParticipants() {
-      const merged = [];
-      const seenIds = new Set();
+   function rebuildMergedParticipants() {
+  const byId = new Map();
 
-      const addUnique = (person) => {
-        if (!person || !person.id) return;
-        const pRoom = sanitizeRoomCode(person.roomCode || state.roomCode);
-        if (!person.isDemo && pRoom !== state.roomCode) return;
+  const considerPerson = (person) => {
+    if (!person || !person.id) return;
+    const pRoom = sanitizeRoomCode(person.roomCode || state.roomCode);
+    if (!person.isDemo && normalizeRoomKey(pRoom) !== normalizeRoomKey(state.roomCode)) {
+      return;
+    }
 
-        if (seenIds.has(person.id)) return;
-        const duplicateContent = merged.some(existing =>
-          existing.name.trim().toLowerCase() === person.name.trim().toLowerCase() &&
-          existing.percentages.housing === person.percentages.housing &&
-          existing.percentages.transport === person.percentages.transport &&
-          existing.percentages.climate === person.percentages.climate
-        );
-        if (duplicateContent) return;
-        seenIds.add(person.id);
-        merged.push({ ...person, roomCode: pRoom });
-      };
+    const normalized = {
+      ...person,
+      roomCode: pRoom,
+      updatedAt: Number(person.updatedAt) || 0
+    };
+
+    const existing = byId.get(normalized.id);
+    if (!existing || normalized.updatedAt >= existing.updatedAt) {
+      byId.set(normalized.id, normalized);
+    }
+  };
+
+  state.importedParticipants.forEach(considerPerson);
+  state.localParticipants.forEach(considerPerson);
+  if (state.showDemoCohort) {
+    DEMO_COHORT.forEach(considerPerson);
+  }
+
+  state.participants = Array.from(byId.values());
+
+  if (
+    state.participants.length > 0 &&
+    !state.participants.some((p) => p.id === state.selectedPinId)
+  ) {
+    state.selectedPinId =
+      state.currentUserId || state.participants[state.participants.length - 1].id;
+  }
+
+  const headerEl = document.getElementById('header-room-code');
+  if (headerEl) headerEl.textContent = `ROOM: ${state.roomCode}`;
+}
 
       state.importedParticipants.forEach(addUnique);
       state.localParticipants.forEach(addUnique);
